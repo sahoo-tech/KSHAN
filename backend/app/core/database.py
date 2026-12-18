@@ -46,9 +46,19 @@ def new_uuid() -> uuid.UUID:
     return uuid.uuid4()
 
 
+def _normalize_async_db_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return "postgresql+asyncpg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + url[len("postgresql://") :]
+    if url.startswith("postgresql+psycopg2://"):
+        return "postgresql+asyncpg://" + url[len("postgresql+psycopg2://") :]
+    return url
+
+
 def build_engine(database_url: str | None = None, echo: bool | None = None) -> AsyncEngine:
     settings = get_settings()
-    url = database_url or settings.database_url
+    url = _normalize_async_db_url(database_url or settings.database_url)
     is_sqlite = url.startswith("sqlite")
     kwargs: dict = {"echo": settings.db_echo if echo is None else echo, "future": True}
     if not is_sqlite:

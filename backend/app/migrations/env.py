@@ -18,11 +18,25 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def _normalize_sync_db_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg2://" + url[len("postgres://") :]
+    if url.startswith("postgresql+asyncpg://"):
+        return "postgresql+psycopg2://" + url[len("postgresql+asyncpg://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url[len("postgresql://") :]
+    return url
+
+
 def get_sync_url() -> str:
-    env_url = os.getenv("ALEMBIC_DATABASE_URL") or os.getenv("DATABASE_SYNC_URL")
+    env_url = (
+        os.getenv("ALEMBIC_DATABASE_URL")
+        or os.getenv("DATABASE_SYNC_URL")
+        or os.getenv("DATABASE_URL")
+    )
     if env_url:
-        return env_url
-    return get_settings().database_sync_url
+        return _normalize_sync_db_url(env_url)
+    return _normalize_sync_db_url(get_settings().database_sync_url)
 
 
 def run_migrations_offline() -> None:
