@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Build & Test Outputs
+dist/
+.tmp/
+.pytest_cache/
+test-results/
+playwright-report/
+coverage/
+
+# Environment & Local Data (Never commit secrets or local storage)
+.env
+backend/.env
+frontend/.env
+backend/storage_data/
+*.db
+*.sqlite*
