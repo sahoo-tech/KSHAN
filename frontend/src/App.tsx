@@ -5,6 +5,7 @@ import { MotionConfig } from 'framer-motion';
 
 import { ProtectedRoute } from '@/app/router/ProtectedRoute';
 import { AppShell } from '@/app/layouts/AppShell';
+import { BackendKeepAliveBanner } from '@/components/feedback/BackendKeepAliveBanner';
 import { LandingPage } from '@/pages/landing/LandingPage';
 import { LoginPage } from '@/pages/auth/LoginPage';
 import { RegisterPage } from '@/pages/auth/RegisterPage';
@@ -124,6 +125,7 @@ export const App: React.FC = () => {
     <MotionConfig reducedMotion="user">
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
+          <BackendKeepAliveBanner />
           <Suspense fallback={<PageFallback />}>
             <Routes>
               {/* Public Immersive 3D District & Auth */}
