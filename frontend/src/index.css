@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+:root {
+  --kshan-ivory: #F3F0E8;
+  --kshan-ivory-elevated: #FAF8F3;
+  --kshan-ivory-recessed: #EAE5D9;
+  --kshan-charcoal: #20211F;
+  --kshan-graphite: #30312E;
+  --kshan-cobalt: #526B91;
+  --kshan-orange: #C56C45;
+  --kshan-sage: #89947D;
+  --kshan-warm-grey: #B9B5AB;
+
+  --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--kshan-ivory);
+    color: var(--kshan-charcoal);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--kshan-ivory);
+    color: var(--kshan-charcoal);
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.025em;
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Subtle architectural blueprint grid overlay utility */
+  .maquette-grid {
+    background-image:
+      linear-gradient(to right, rgba(32, 33, 31, 0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(32, 33, 31, 0.05) 1px, transparent 1px);
+    background-size: 48px 48px;
+  }
+
+  .maquette-hairline {
+    border-color: rgba(32, 33, 31, 0.14);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Custom thin architectural scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #EAE5D9;
+}
+::-webkit-scrollbar-thumb {
+  background: #B9B5AB;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #526B91;
+}
