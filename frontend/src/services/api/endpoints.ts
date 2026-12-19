@@ -45,6 +45,7 @@ import type {
   StockConfidenceRead,
   StockMovementRead,
   SupplierInvoiceRead,
+  SupplierMemoryBriefingResponse,
   SupplierRead,
   TokenPairResponse,
   TransactionAttestationRead,
@@ -496,6 +497,10 @@ export const procurementApi = {
   listSupplierInvoices: () =>
     apiRequest<PaginatedResponse<SupplierInvoiceRead>>('/api/v1/supplier/invoices'),
   listSuppliers: (shopId: string) => apiRequest<SupplierRead[]>(`/api/v1/shops/${shopId}/suppliers`),
+  supplierMemoryBriefing: (shopId: string, supplierId: string) =>
+    apiRequest<SupplierMemoryBriefingResponse>(
+      `/api/v1/shops/${shopId}/suppliers/${supplierId}/memory-briefing`
+    ),
   createSupplier: (payload: {
     shop_id: string;
     name: string;
@@ -708,4 +713,16 @@ export const geniffyApi = {
     query: string;
     notes?: string;
   }) => apiRequest<Record<string, unknown>>('/api/v1/geniffy/workflows/continue', { method: 'POST', body: payload }),
+  correctMemory: (payload: {
+    shop_id: string;
+    scope_type: 'SHOP' | 'CUSTOMER' | 'SUPPLIER' | 'WORKFLOW';
+    scope_id: string;
+    memory_id: number;
+    corrected_text: string;
+  }) => apiRequest<Record<string, unknown>>('/api/v1/geniffy/memory/correct', { method: 'POST', body: payload }),
+  deleteMemory: (shopId: string, sourceId: string) =>
+    apiRequest<{ deleted_source_id: string; status: string }>(
+      `/api/v1/geniffy/memory/${encodeURIComponent(sourceId)}?shop_id=${encodeURIComponent(shopId)}`,
+      { method: 'DELETE' }
+    ),
 };

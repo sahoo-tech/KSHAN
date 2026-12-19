@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, FileUp, PackageCheck, Plus, Truck } from 'lucide-react';
+import { BrainCircuit, CheckCircle2, FileUp, PackageCheck, Plus, Trash2, Truck } from 'lucide-react';
 import { useShopWorkspace } from '@/hooks/useShopWorkspace';
-import { procurementApi, productsApi } from '@/services/api/endpoints';
+import { geniffyApi, procurementApi, productsApi } from '@/services/api/endpoints';
 import { NoShopNotice } from '@/components/feedback/NoShopNotice';
 import { ArchitecturalPanel, FieldLabel, KshanButton, StatusPill, inputClass } from '@/components/ui/Primitives';
 import { formatINR, shortId } from '@/utils/format';
@@ -39,11 +39,19 @@ export const ShopProcurementPage: React.FC = () => {
 
   const [notice, setNotice] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [editingMemoryId, setEditingMemoryId] = useState<number | null>(null);
+  const [correctedText, setCorrectedText] = useState('');
 
   const suppliersQuery = useQuery({
     queryKey: ['shop-suppliers', activeShopId],
     queryFn: () => procurementApi.listSuppliers(activeShopId!),
     enabled: Boolean(activeShopId),
+  });
+
+  const supplierMemoryQuery = useQuery({
+    queryKey: ['supplier-memory-briefing', activeShopId, supplierId],
+    queryFn: () => procurementApi.supplierMemoryBriefing(activeShopId!, supplierId),
+    enabled: Boolean(activeShopId && supplierId),
   });
 
   const productsQuery = useQuery({
@@ -165,10 +173,16 @@ export const ShopProcurementPage: React.FC = () => {
         ],
       });
       setGrn(receipt);
+      const memSuffix = receipt.has_discrepancy
+        ? receipt.geniffy_memory_status === 'saved'
+          ? ' Discrepancy automatically saved to Geniffy supplier memory.'
+          : ` Geniffy memory status: ${receipt.geniffy_memory_status || 'unavailable'}.`
+        : '';
       setNotice(
-        `Goods Receipt recorded (${receipt.has_discrepancy ? 'With Discrepancies' : 'Clean'}). Approved qty added to inventory.`
+        `Goods Receipt recorded (${receipt.has_discrepancy ? 'With Discrepancies' : 'Clean'}). Approved qty added to inventory.${memSuffix}`
       );
       await qc.invalidateQueries({ queryKey: ['shop-pos'] });
+      await qc.invalidateQueries({ queryKey: ['supplier-memory-briefing'] });
       await loadPo(activePo.id);
     } catch (e: any) {
       setErr(e?.message || 'Failed to record goods receipt.');
@@ -204,6 +218,130 @@ export const ShopProcurementPage: React.FC = () => {
                 ))}
               </select>
             </FieldLabel>
+
+            {supplierId && supplierMemoryQuery.data && (
+              <div
+                className={`p-3 border text-xs space-y-2 ${
+                  !supplierMemoryQuery.data.geniffy_available
+                    ? 'bg-[#EAE5D9] border-[#20211F]/20 text-[#30312E]'
+                    : supplierMemoryQuery.data.has_prior_discrepancies
+                    ? 'bg-[#C56C45]/12 border-[#C56C45]/45 text-[#20211F]'
+                    : 'bg-[#89947D]/14 border-[#89947D]/40 text-[#2F3A26]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <BrainCircuit className="w-3.5 h-3.5 text-[#526B91]" />
+                    Geniffy Auto-Recall
+                  </span>
+                  <StatusPill
+                    status={
+                      !supplierMemoryQuery.data.geniffy_available
+                        ? 'OFFLINE'
+                        : supplierMemoryQuery.data.has_prior_discrepancies
+                        ? 'DISCREPANCY'
+                        : 'CLEAR'
+                    }
+                    tone={
+                      !supplierMemoryQuery.data.geniffy_available
+                        ? 'neutral'
+                        : supplierMemoryQuery.data.has_prior_discrepancies
+                        ? 'orange'
+                        : 'sage'
+                    }
+                  />
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  {supplierMemoryQuery.data.recommended_action}
+                </p>
+
+                {supplierMemoryQuery.data.suggested_po_note && (
+                  <KshanButton
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setPoNotes(supplierMemoryQuery.data!.suggested_po_note!)}
+                  >
+                    Apply Follow-Up Note to PO
+                  </KshanButton>
+                )}
+
+                {supplierMemoryQuery.data.memories.slice(0, 2).map((mem) => (
+                  <div key={mem.id} className="p-2 bg-[#FAF8F3] border border-[#20211F]/12 space-y-1.5">
+                    {editingMemoryId === mem.id ? (
+                      <div className="space-y-1.5">
+                        <input
+                          value={correctedText}
+                          onChange={(e) => setCorrectedText(e.target.value)}
+                          className={`${inputClass} text-[11px]`}
+                        />
+                        <div className="flex gap-1.5">
+                          <KshanButton
+                            type="button"
+                            size="sm"
+                            variant="primary"
+                            onClick={async () => {
+                              try {
+                                await geniffyApi.correctMemory({
+                                  shop_id: activeShopId,
+                                  scope_type: 'SUPPLIER',
+                                  scope_id: supplierId,
+                                  memory_id: mem.id,
+                                  corrected_text: correctedText.trim(),
+                                });
+                                setEditingMemoryId(null);
+                                await qc.invalidateQueries({ queryKey: ['supplier-memory-briefing'] });
+                                setNotice('Supplier memory corrected in Geniffy.');
+                              } catch (e: any) {
+                                setErr(e?.message || 'Unable to correct memory.');
+                              }
+                            }}
+                          >
+                            Save Fix
+                          </KshanButton>
+                          <KshanButton type="button" size="sm" variant="ghost" onClick={() => setEditingMemoryId(null)}>
+                            Cancel
+                          </KshanButton>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="text-[11px] text-[#30312E]/85">{mem.text}</p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMemoryId(mem.id);
+                              setCorrectedText(mem.text);
+                            }}
+                            className="text-[10px] font-medium text-[#526B91] underline cursor-pointer"
+                          >
+                            Correct
+                          </button>
+                          {mem.source_id && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await geniffyApi.deleteMemory(activeShopId, mem.source_id!);
+                                  await qc.invalidateQueries({ queryKey: ['supplier-memory-briefing'] });
+                                  setNotice('Supplier memory forgotten from Geniffy.');
+                                } catch (e: any) {
+                                  setErr(e?.message || 'Unable to delete memory.');
+                                }
+                              }}
+                              className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#8B3E1E] underline cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" /> Forget
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
             <FieldLabel label="Product">
               <select value={productId} onChange={(e) => setProductId(e.target.value)} className={inputClass} required>
                 <option value="">Select product…</option>
@@ -486,8 +624,17 @@ export const ShopProcurementPage: React.FC = () => {
               )}
 
               {grn && (
-                <div className="p-3 bg-[#89947D]/18 border border-[#89947D]/45 text-xs font-mono-num">
-                  GRN {shortId(grn.id)} committed · Discrepancy: {String(grn.has_discrepancy)}
+                <div className="p-3 bg-[#89947D]/18 border border-[#89947D]/45 text-xs font-mono-num space-y-1">
+                  <div>
+                    GRN {shortId(grn.id)} committed · Discrepancy: {String(grn.has_discrepancy)}
+                  </div>
+                  {grn.has_discrepancy && (
+                    <div className="text-[11px] text-[#2F3A26]">
+                      Geniffy Supplier Memory: <strong>{grn.geniffy_memory_status || 'unavailable'}</strong>
+                      {grn.geniffy_source_id ? ` · ${grn.geniffy_source_id}` : ''}
+                      {grn.geniffy_space_name ? ` (${grn.geniffy_space_name})` : ''}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

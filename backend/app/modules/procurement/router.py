@@ -27,6 +27,7 @@ from app.modules.procurement.schemas import (
     SupplierCreate,
     SupplierInvoiceListResponse,
     SupplierInvoiceRead,
+    SupplierMemoryBriefingResponse,
     SupplierRead,
 )
 
@@ -51,6 +52,22 @@ async def list_suppliers(
 ) -> List[SupplierRead]:
     sups = await service.list_suppliers(db, shop_id=shop_id, actor=user)
     return [SupplierRead.model_validate(s) for s in sups]
+
+
+@router.get(
+    "/shops/{shop_id}/suppliers/{supplier_id}/memory-briefing",
+    response_model=SupplierMemoryBriefingResponse,
+)
+async def get_supplier_memory_briefing(
+    shop_id: uuid.UUID,
+    supplier_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SupplierMemoryBriefingResponse:
+    data = await service.get_supplier_memory_briefing(
+        db, shop_id=shop_id, supplier_id=supplier_id, actor=user
+    )
+    return SupplierMemoryBriefingResponse.model_validate(data)
 
 
 @router.post("/purchase-orders", response_model=PurchaseOrderRead, status_code=status.HTTP_201_CREATED)

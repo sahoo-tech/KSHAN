@@ -157,8 +157,25 @@ class GoodsReceiptRead(BaseModel):
     notes: Optional[str]
     received_at: datetime
     items: List[GoodsReceiptItemRead] = []
+    geniffy_memory_status: Optional[str] = None
+    geniffy_source_id: Optional[str] = None
+    geniffy_space_name: Optional[str] = None
 
     model_config = {"from_attributes": True}
+
+
+class SupplierMemoryBriefingResponse(BaseModel):
+    shop_id: uuid.UUID
+    supplier_id: uuid.UUID
+    supplier_name: str
+    space_name: str
+    geniffy_available: bool
+    status: str
+    has_prior_discrepancies: bool = False
+    briefing: Optional[str] = None
+    recommended_action: str
+    suggested_po_note: Optional[str] = None
+    memories: List[Dict[str, Any]] = []
 
 
 class SupplierInvoiceRead(BaseModel):

@@ -5,16 +5,19 @@ import hashlib
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.core.exceptions import ConflictError, ExternalServiceError, NotFoundError, ValidationError
 from app.core.permissions import verify_shop_roles
 from app.modules.audit.service import record_audit
 from app.modules.auth.models import User, UserRole
 from app.modules.documents.storage import get_storage_adapter
+from app.modules.geniffy.provider import GeniffyMemoryAdapter, build_space_name
+from app.modules.geniffy.schemas import GeniffyMemorySaveRequest
+from app.modules.geniffy.service import save_memory_context
 from app.modules.inventory.models import InventoryBalance, MovementType
 from app.modules.inventory.service import receive_stock_in_tx
 from app.modules.procurement.invoice_ocr import extract_supplier_invoice
@@ -425,6 +428,7 @@ async def create_goods_receipt(
     actor: User,
     payload: GoodsReceiptCreate,
     request_id: Optional[str] = None,
+    geniffy_adapter: Optional[GeniffyMemoryAdapter] = None,
 ) -> GoodsReceipt:
     await verify_shop_roles(db, shop_id=payload.shop_id, user=actor, allowed_roles=[UserRole.SHOP_OWNER, UserRole.SHOP_STAFF])
     po = (
@@ -546,7 +550,176 @@ async def create_goods_receipt(
     )
     await db.commit()
     await db.refresh(receipt)
+
+    # Automatically persist GRN discrepancies to shop-isolated Geniffy supplier memory
+    mem_status: Optional[str] = None
+    mem_source_id: Optional[str] = None
+    mem_space: Optional[str] = None
+    if has_discrepancy:
+        prod_rows = list(
+            (
+                await db.execute(
+                    select(Product).where(Product.id.in_([i.product_id for i in payload.items]))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        prod_names = {p.id: p.name for p in prod_rows}
+        issue_lines: List[str] = []
+        for it in payload.items:
+            po_item = po_items_by_prod[it.product_id]
+            pname = prod_names.get(it.product_id, str(it.product_id)[:8])
+            parts = [
+                f"{pname}: ordered {po_item.ordered_qty} {po_item.unit}, "
+                f"received {it.physically_received_qty}, approved {it.approved_received_qty}"
+            ]
+            if it.missing_qty > Decimal("0"):
+                parts.append(f"missing {it.missing_qty}")
+            if it.damaged_qty > Decimal("0"):
+                parts.append(f"damaged {it.damaged_qty}")
+            if it.expired_qty > Decimal("0"):
+                parts.append(f"expired {it.expired_qty}")
+            if it.incorrect_qty > Decimal("0"):
+                parts.append(f"incorrect {it.incorrect_qty}")
+            if it.extra_qty > Decimal("0"):
+                parts.append(f"extra {it.extra_qty}")
+            issue_lines.append("; ".join(parts))
+
+        discrepancy_text = (
+            f"Unresolved GRN discrepancy with supplier {sup.name} on PO {str(po.id)[:8]} "
+            f"(GRN {str(receipt.id)[:8]}): "
+            + " | ".join(issue_lines)
+            + (f". Notes: {payload.notes}" if payload.notes else "")
+            + ". Action required on next PO: verify physical count before approving settlement and request credit note/replacement."
+        )
+        mem_space = build_space_name(str(payload.shop_id), "SUPPLIER", str(po.supplier_id))
+        adapter = geniffy_adapter or GeniffyMemoryAdapter()
+        if not adapter.is_configured():
+            mem_status = "awaiting_credentials"
+        else:
+            try:
+                saved = await save_memory_context(
+                    db,
+                    actor=actor,
+                    payload=GeniffyMemorySaveRequest(
+                        shop_id=payload.shop_id,
+                        scope_type="SUPPLIER",
+                        scope_id=str(po.supplier_id),
+                        title=f"GRN Discrepancy — {sup.name} (PO {str(po.id)[:8]})",
+                        text=discrepancy_text,
+                        external_id=f"grn:{receipt.id}",
+                        labels={
+                            "event": "grn_discrepancy",
+                            "supplier_id": str(po.supplier_id),
+                            "po_id": str(po.id),
+                            "receipt_id": str(receipt.id),
+                        },
+                    ),
+                    adapter=adapter,
+                    request_id=request_id,
+                )
+                mem_status = "saved"
+                mem_source_id = saved.source_id
+            except ExternalServiceError:
+                mem_status = "unavailable"
+
+    receipt.geniffy_memory_status = mem_status
+    receipt.geniffy_source_id = mem_source_id
+    receipt.geniffy_space_name = mem_space
     return receipt
+
+
+async def get_supplier_memory_briefing(
+    db: AsyncSession,
+    *,
+    shop_id: uuid.UUID,
+    supplier_id: uuid.UUID,
+    actor: User,
+    adapter: Optional[GeniffyMemoryAdapter] = None,
+) -> Dict[str, Any]:
+    """Automatically recall shop-isolated Geniffy discrepancy memory before creating the next PO."""
+    await verify_shop_roles(
+        db,
+        shop_id=shop_id,
+        user=actor,
+        allowed_roles=[UserRole.SHOP_OWNER, UserRole.SHOP_STAFF],
+    )
+    sup = (
+        await db.execute(
+            select(Supplier).where(Supplier.id == supplier_id, Supplier.shop_id == shop_id)
+        )
+    ).scalar_one_or_none()
+    if sup is None:
+        raise NotFoundError("Supplier not found in shop.")
+
+    space_name = build_space_name(str(shop_id), "SUPPLIER", str(supplier_id))
+    adapter = adapter or GeniffyMemoryAdapter()
+    if not adapter.is_configured():
+        return {
+            "shop_id": shop_id,
+            "supplier_id": supplier_id,
+            "supplier_name": sup.name,
+            "space_name": space_name,
+            "geniffy_available": False,
+            "status": "awaiting_credentials",
+            "has_prior_discrepancies": False,
+            "briefing": None,
+            "recommended_action": "Geniffy memory is offline — prior supplier discrepancy context cannot be recalled automatically. Perform manual count verification.",
+            "suggested_po_note": None,
+            "memories": [],
+        }
+
+    try:
+        retrieved = await adapter.retrieve_memory(
+            space_name=space_name,
+            query=f"discrepancy missing damaged expired short delivery {sup.name}",
+            project=f"kshan-{shop_id}",
+            limit=8,
+        )
+    except ExternalServiceError as exc:
+        return {
+            "shop_id": shop_id,
+            "supplier_id": supplier_id,
+            "supplier_name": sup.name,
+            "space_name": space_name,
+            "geniffy_available": False,
+            "status": exc.code,
+            "has_prior_discrepancies": False,
+            "briefing": None,
+            "recommended_action": "Geniffy memory is temporarily unavailable — unable to recall prior supplier discrepancy history automatically.",
+            "suggested_po_note": None,
+            "memories": [],
+        }
+
+    memories = retrieved.get("memories") or []
+    briefing = retrieved.get("briefing") or ""
+    has_prior = bool(memories) or (bool(briefing) and "no memories" not in briefing.lower())
+    latest_text = memories[0]["text"] if memories else (briefing.splitlines()[0] if briefing else "")
+    suggested_note = (
+        f"FOLLOW-UP (Geniffy Recall): Resolve prior discrepancy with {sup.name} before settlement. "
+        f"{latest_text[:180]}"
+        if has_prior
+        else None
+    )
+    recommended = (
+        f"Prior discrepancy recalled for {sup.name}. Verify physical count before approving settlement and attach follow-up note to this PO."
+        if has_prior
+        else f"No unresolved discrepancies recalled for {sup.name} in Geniffy."
+    )
+    return {
+        "shop_id": shop_id,
+        "supplier_id": supplier_id,
+        "supplier_name": sup.name,
+        "space_name": space_name,
+        "geniffy_available": True,
+        "status": "connected",
+        "has_prior_discrepancies": has_prior,
+        "briefing": briefing or None,
+        "recommended_action": recommended,
+        "suggested_po_note": suggested_note,
+        "memories": memories,
+    }
 
 
 async def _supplier_ids_for_actor(db: AsyncSession, actor: User, shop_id: Optional[uuid.UUID] = None) -> List[uuid.UUID]:

@@ -660,6 +660,32 @@ export interface GoodsReceiptRead {
   notes: string | null;
   received_at: string;
   items: GoodsReceiptItemRead[];
+  geniffy_memory_status?: string | null;
+  geniffy_source_id?: string | null;
+  geniffy_space_name?: string | null;
+}
+
+export interface SupplierMemoryEntry {
+  id: number;
+  text: string;
+  kind?: string;
+  about?: string | null;
+  said_at?: string | null;
+  source_id?: string | null;
+}
+
+export interface SupplierMemoryBriefingResponse {
+  shop_id: string;
+  supplier_id: string;
+  supplier_name: string;
+  space_name: string;
+  geniffy_available: boolean;
+  status: string;
+  has_prior_discrepancies: boolean;
+  briefing: string | null;
+  recommended_action: string;
+  suggested_po_note: string | null;
+  memories: SupplierMemoryEntry[];
 }
 
 export interface DeliveryAgentRead {
