@@ -8,6 +8,7 @@
   <img src="https://img.shields.io/badge/Three.js_%2B_R3F-Architectural_3D-C56C45?style=for-the-badge&logo=threedotjs&logoColor=F3F0E8" alt="Three.js" />
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-89947D?style=for-the-badge&logo=fastapi&logoColor=20211F" alt="FastAPI" />
   <img src="https://img.shields.io/badge/PostgreSQL-Ledger-30312E?style=for-the-badge&logo=postgresql&logoColor=F3F0E8" alt="PostgreSQL" />
+  <img src="https://img.shields.io/badge/Geniffy-Persistent_Memory-526B91?style=for-the-badge" alt="Geniffy Persistent Memory" />
   <img src="https://img.shields.io/badge/PWA_%2B_IndexedDB-Offline_Ready-C56C45?style=for-the-badge" alt="PWA Offline Ready" />
 </p>
 
@@ -24,7 +25,7 @@ Neighbourhood retail currently runs on fragmented paper ledgers, WhatsApp chats,
 1. [What Makes KSHAN Unique](#what-makes-kshan-unique)
 2. [System Architecture](#system-architecture)
 3. [The 4-Role Ecosystem](#the-4-role-ecosystem)
-4. [Geniffy Persistent Memory Workflow](#geniffy-persistent-memory-workflow)
+4. [Geniffy Core Features](#geniffy-core-features)
 5. [Shared Basket & Two-Party Commit Lifecycle](#shared-basket--two-party-commit-lifecycle)
 6. [Design Language & 3D Digital Twin](#design-language--3d-digital-twin)
 7. [Repository Structure](#repository-structure)
@@ -87,15 +88,19 @@ Every user logs into one unified application with automatic workspace resolution
 | Role | Entry Routes | Core Capabilities | Visual Direction |
 | :--- | :--- | :--- | :--- |
 | **Customer** | `/customer`, `/customer/discover`, `/customer/shops/:id`, `/customer/shops/:id/products/:productId`, `/customer/cart`, `/customer/checkout/:id`, `/customer/orders/:id`, `/customer/returns` | Zero-UUID shop discovery, category/city search, storefront & product details, live shared cart, consumer checkout (`UPI` / `CASH` / `STORE_CREDIT` / split), order tracking + handover OTP preview, eligible-order returns | **Warm Ivory** top/bottom nav; hides internal hashes, sequence IDs, and POS clutter |
-| **Shopkeeper** | `/shop`, `/shop/catalog`, `/shop/inventory`, `/shop/transactions/:id`, `/shop/payments`, `/shop/procurement`, `/shop/suppliers`, `/shop/logistics`, `/shop/returns`, `/shop/analytics`, `/shop/settings` | Multi-shop console, low-stock & Geniffy queues, Hinglish/image product resolution, event-sourced stock counts, full transaction workbench (attestations, packing proof, split payment capture, commit), procurement GRNs, route optimization, analytics | **Charcoal Architectural Console** built for dense, fast operational control |
+| **Shopkeeper** | `/shop`, `/shop/catalog`, `/shop/inventory`, `/shop/transactions/:id`, `/shop/payments`, `/shop/procurement`, `/shop/suppliers`, `/shop/logistics`, `/shop/returns`, `/shop/analytics`, `/shop/settings` | Multi-shop console, low-stock alerts, **Geniffy daily workflow memory/continuation**, **auto-recalled GRN discrepancy alerts on Draft POs** (`Apply Follow-Up Note`, `Correct`, `Forget`), Hinglish/image product resolution, event-sourced stock counts, full transaction workbench (Ed25519 attestations, packing proof, split payment capture, commit), procurement GRNs, route optimization, analytics, **per-customer `geniffy_consent` & live Geniffy status panel** | **Charcoal Architectural Console** built for dense, fast operational control |
 | **Supplier** | `/supplier`, `/supplier/orders`, `/supplier/shipments`, `/supplier/invoices`, `/supplier/payments` | Purchase order queue (`Accept` / `Dispatch`), 11-state shipment transitions, PDF/JSON/text invoice ingestion (human-confirmed OCR), invoice settlement tracking | Clean operational rail auto-linked to assigned partner shops |
 | **Delivery Agent** | `/delivery`, `/delivery/tasks/:id`, `/delivery/routes`, `/delivery/history` | Active assigned deliveries with item picking lists, consent-based GPS location updates, delivery proof photo capture, **6-digit customer OTP handover confirmation**, completed history | Mobile-first field terminal optimized for one-handed delivery updates |
 
 ---
 
-## Geniffy Persistent Memory Workflow
+## Geniffy Core Features
 
-PostgreSQL remains the single source of truth for inventory, orders, and payments. **Geniffy** powers cross-session operational continuity directly inside the core **Procurement → Goods Receipt (GRN) → Next Purchase Order (PO)** loop (not as a separate manual notes widget):
+PostgreSQL remains the authoritative system of record for inventory, orders, and payments (no competing vector/memory database). **Geniffy** (`AsyncGeniffy` Python SDK) is KSHAN's sole persistent memory layer:
+
+- **What:** Gives every shop, supplier, consented customer, and workflow persistent, searchable, editable long-term memory across refreshes, logouts, browsers, and restarts.
+- **How:** Scrubs secrets/OTPs → saves real operational events into isolated `AsyncGeniffy` spaces → stores only metadata pointers in PostgreSQL (`geniffy_memory_refs`) → auto-recalls briefings (`search_full` + `briefing`) before the next PO or resumed workflow.
+- **Why:** SQL holds exact numbers (stock/payments), while Geniffy carries unstructured operational history and follow-up context across sessions so shopkeepers don't start from scratch every day.
 
 ```mermaid
 flowchart LR
@@ -105,12 +110,33 @@ flowchart LR
   Recall --> Action["Apply Follow-Up Note to PO<br/>Inline Correct · Forget"]
 ```
 
-- **Auto-Save on Discrepancy:** When `create_goods_receipt` records missing, damaged, extra, incorrect, or expired quantities, KSHAN automatically persists a structured summary to the shop-isolated supplier space and returns `geniffy_memory_status` (`saved` / `awaiting_credentials` / `unavailable`), `geniffy_source_id`, and `geniffy_space_name`.
-- **Auto-Recall on Next PO:** Selecting a supplier in `/shop/procurement` automatically calls `GET /api/v1/shops/{shop_id}/suppliers/{supplier_id}/memory-briefing`. If prior discrepancies exist, the **Geniffy Auto-Recall** banner displays `DISCREPANCY`, `recommended_action`, and an **Apply Follow-Up Note to PO** button that prefills the next PO's notes.
-- **Shop Isolation:** Memory spaces are scoped per shop and entity (`kshan_supplier_<shop_id[:8]>_<supplier_id>`), so two shops working with the same supplier never see each other's history.
-- **Human Control (Correct & Forget):** Operators can edit inaccurate entries inline (`POST /api/v1/geniffy/memory/correct`) or delete a source (`DELETE /api/v1/geniffy/memory/{source_id}?shop_id=...`).
-- **Explicit Offline Degradation:** When `GENIFFY_API_KEY` is missing or Geniffy is unreachable, the briefing returns `geniffy_available: false` with an explicit `OFFLINE` banner—never fabricating memories or blocking authoritative PostgreSQL operations.
-- **Connection Check:** Authenticated `GET /api/v1/geniffy/status` returns `{"configured": true}` without ever exposing the API key.
+1. **Automatic GRN Discrepancy Memory (`procurement`)**
+   - When a shopkeeper commits a **Goods Receipt (GRN)** with missing, damaged, extra, incorrect, or expired items, KSHAN automatically saves a structured summary to Geniffy (`memories.add`) — no manual note-taking needed.
+   - Returns and displays live `geniffy_memory_status` (`saved` / `awaiting_credentials` / `unavailable`), `geniffy_source_id`, and `geniffy_space_name`.
+2. **Automatic Pre-PO Supplier Recall & Next-Action Change**
+   - Selecting a supplier while drafting the next **Purchase Order** automatically calls `GET /api/v1/shops/{shop_id}/suppliers/{supplier_id}/memory-briefing` (`search_full` + `briefing`).
+   - Displays the **Geniffy Auto-Recall** banner (`DISCREPANCY` / `CLEAR` / `OFFLINE`) with a `recommended_action` and a one-click **Apply Follow-Up Note to PO** button that prefills the PO notes across fresh sessions/browsers.
+3. **Inline Memory Control (`Correct` & `Forget`)**
+   - **Correct:** Edit any inaccurate recalled memory inline (`POST /api/v1/geniffy/memory/correct` → `memories.correct`).
+   - **Forget:** Delete a memory source directly from the banner (`DELETE /api/v1/geniffy/memory/{source_id}?shop_id=...` → `sources.delete`).
+4. **Cross-Session Daily Shop Workflow Memory (`/shop`)**
+   - Save operational notes (`WORKFLOW`, `shop-daily-ops`) and resume work across sessions using `POST /api/v1/geniffy/workflows/continue` right from the dashboard.
+5. **Semantic Search, Briefings & Q&A API**
+   - `POST /api/v1/geniffy/memory/retrieve` supports `search_full()`, `briefing()`, and optional `ask()` over a shop's isolated memory space.
+6. **Strict Shop & Entity Space Isolation**
+   - `build_space_name()` creates separate deterministic spaces (`kshan_<scope_type>_<shop_id[:8]>_<scope_id>`) for `SHOP`, `CUSTOMER`, `SUPPLIER`, and `WORKFLOW` scopes — so two shops using the same supplier never see each other's memory.
+7. **PostgreSQL Reference Pointer Table**
+   - `GeniffyMemoryRef` (`geniffy_memory_refs`) tracks metadata pointers (`space_name`, `external_id`, `source_id`, `geniffy_status`, `consent_verified`, `labels_json`) in PostgreSQL while Geniffy stores the actual semantic memory. Zero competing vector databases.
+8. **Privacy, Consent & Secret Scrubbing**
+   - Per-customer **`geniffy_consent` opt-in defaults to `False`** and is controlled in `/shop/settings`.
+   - `validate_memory_safety()` blocks API keys (`gnf_live_*`), JWTs, `otp`/`pin`/`cvv`/`password`/`upi_pin`/`secret_key`, and `Bearer` tokens before anything leaves the server.
+   - `geniffy_api_key` is redacted from backend logs.
+9. **Live Status Panel & Explicit Offline Degradation**
+   - `GET /api/v1/geniffy/status` (shown in `/shop/settings`) checks `client.me()` and `client.usage()` without leaking the API key.
+   - If `GENIFFY_API_KEY` is missing, invalid, or unreachable, KSHAN returns `geniffy_available: false` and shows an explicit `OFFLINE` banner while PostgreSQL keeps stock and payments running safely.
+10. **Built With Geniffy (MCP During Development)**
+    - During development for Studio1 Buildathon, our coding agent (**Antigravity**) was connected directly to **Geniffy over MCP**, recording persistent project context across sessions (verified via `geniffy.profile`: 13 stored memories including *Studio1 Hackathon*, *KSHAN Phase 1 Repository Audit & Architecture Decisions*, and *KSHAN Implementation Milestones & Technical Decisions*).
+    - Key architectural decisions recalled over MCP included keeping PostgreSQL authoritative for stock/payments, isolating Geniffy memory spaces per tenant, and never storing secrets, OTPs, or financial ledgers in Geniffy.
 
 ---
 
@@ -186,7 +212,7 @@ Geniffy project/
 │   │   │   ├── logistics/             # Delivery orders, rider assignments, GPS telemetry, 2-opt routes, OTP handover
 │   │   │   ├── returns/               # Customer returns, physical condition inspection, restock/refund settlement
 │   │   │   ├── analytics/             # Revenue, margin, reorder queues, demand predictions
-│   │   │   └── geniffy/               # Shop-isolated persistent supplier & workflow memory adapter
+│   │   │   └── geniffy/               # AsyncGeniffy adapter, secret scrubbing, consent checks, routes, GeniffyMemoryRef model
 │   │   └── tests/                     # Pytest integration suite (18 tests)
 │   ├── scripts/
 │   │   ├── seed_data.py               # Idempotent multi-shop, multi-role demo data seeder
@@ -294,7 +320,7 @@ Keep `frontend/` and `backend/` on the same `main` branch (monorepo) and deploy 
 1. **Backend + PostgreSQL (Render / Railway / Docker):**
    - Set **Root Directory** to `backend`.
    - Start Command: `python -m alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-   - Configure `APP_ENV=production`, `DATABASE_URL` (`postgresql+asyncpg://...`), `DATABASE_SYNC_URL`, strong `JWT_SECRET_KEY` & `ATTESTATION_HMAC_SECRET`, `GENIFFY_API_KEY` *(for live persistent supplier memory)*, and `CORS_ORIGINS=["https://your-frontend.vercel.app"]`.
+   - Configure `APP_ENV=production`, `DATABASE_URL` (`postgresql+asyncpg://...`), `DATABASE_SYNC_URL`, strong `JWT_SECRET_KEY` & `ATTESTATION_HMAC_SECRET`, `GENIFFY_API_KEY` *(plus optional `GENIFFY_BASE_URL`, `GENIFFY_REGION`, `GENIFFY_TIMEOUT_SECONDS`, `GENIFFY_ENABLED`)*, and `CORS_ORIGINS=["https://your-frontend.vercel.app"]`.
 2. **Frontend PWA (Vercel / Netlify):**
    - Set **Root Directory** to `frontend`.
    - Build Command: `npm run build` · Output Directory: `dist`.
