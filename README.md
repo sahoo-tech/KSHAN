@@ -24,19 +24,21 @@ Neighbourhood retail currently runs on fragmented paper ledgers, WhatsApp chats,
 1. [What Makes KSHAN Unique](#what-makes-kshan-unique)
 2. [System Architecture](#system-architecture)
 3. [The 4-Role Ecosystem](#the-4-role-ecosystem)
-4. [Shared Basket & Two-Party Commit Lifecycle](#shared-basket--two-party-commit-lifecycle)
-5. [Design Language & 3D Digital Twin](#design-language--3d-digital-twin)
-6. [Repository Structure](#repository-structure)
-7. [Quick Start (Local Setup & Demo Data)](#quick-start-local-setup--demo-data)
-8. [Verification & Test Suite](#verification--test-suite)
-9. [Deployment Guide](#deployment-guide)
+4. [Geniffy Persistent Memory Workflow](#geniffy-persistent-memory-workflow)
+5. [Shared Basket & Two-Party Commit Lifecycle](#shared-basket--two-party-commit-lifecycle)
+6. [Design Language & 3D Digital Twin](#design-language--3d-digital-twin)
+7. [Repository Structure](#repository-structure)
+8. [Quick Start (Local Setup & Demo Data)](#quick-start-local-setup--demo-data)
+9. [Verification & Test Suite](#verification--test-suite)
+10. [Deployment Guide](#deployment-guide)
 
 ---
 
 ## What Makes KSHAN Unique
 
 - **Unified 4-Role Operating System:** Customers, Shopkeepers, Suppliers, and Delivery Riders operate on a single FastAPI + PostgreSQL source of truth while experiencing role-tailored interfaces.
-- **Real-Time Shared Baskets with Two-Party Attestation:** Customers and shopkeepers collaborate on live versioned baskets over authenticated WebSockets (`last_seq` replay) and both parties cryptographically attest the canonical basket digest before stock is deducted atomically.
+- **Real-Time Shared Baskets with Two-Party Attestation:** Customers and shopkeepers collaborate on live versioned baskets over authenticated WebSockets (`last_seq` replay) and both parties attest the canonical basket digest using independent **Ed25519 device keys** (`device_public_key`, distinct `device_id`) before stock is deducted atomically.
+- **Persistent Supplier Memory (Geniffy):** Goods Receipt (GRN) discrepancies are automatically saved into shop-isolated Geniffy supplier spaces and auto-recalled on the next Draft Purchase Order so remembered issues actively shape follow-up PO notes—with inline **Correct**, **Forget**, and explicit offline degradation while PostgreSQL stays authoritative.
 - **Authoritative Payments & Ledger Discipline:** Payments (`UPI`, `CASH`, `STORE_CREDIT`, and split payments) are never marked settled from unverified client callbacks or screenshots; inventory balances (`AVAILABLE = ON_HAND − RESERVED`) only increment upon verified Goods Receipts (GRNs) and deduct once upon atomic commit.
 - **Built for Everyday Android Devices & Imperfect Networks:** Hinglish/local product alias resolution (e.g., `"do kilo chawal"`), IndexedDB offline transaction operation queueing (`/sync-offline`), progressive 3D rendering, and a responsive 2D SVG architectural fallback when WebGL is disabled.
 
@@ -63,7 +65,7 @@ flowchart TB
     PG[("PostgreSQL / SQLAlchemy Async<br/>Shops · Products · Inventory · Ledger")]
     OUT["Transactional Outbox & Audit Log"]
     FS["Local / S3 Storage<br/>Invoices · Packing · Delivery Proofs"]
-    GNF["Geniffy Memory Layer<br/>Non-Authoritative Workflow Continuity"]
+    GNF["Geniffy Persistent Memory<br/>Shop-Isolated Supplier Discrepancy Recall"]
   end
 
   L --> C & S & P
@@ -73,7 +75,7 @@ flowchart TB
   REST & WS --> PG
   PG --> OUT
   REST --> FS
-  REST -.->|Optional Context| GNF
+  REST <-->|GRN Auto-Save / PO Auto-Recall| GNF
 ```
 
 ---
@@ -88,6 +90,27 @@ Every user logs into one unified application with automatic workspace resolution
 | **Shopkeeper** | `/shop`, `/shop/catalog`, `/shop/inventory`, `/shop/transactions/:id`, `/shop/payments`, `/shop/procurement`, `/shop/suppliers`, `/shop/logistics`, `/shop/returns`, `/shop/analytics`, `/shop/settings` | Multi-shop console, low-stock & Geniffy queues, Hinglish/image product resolution, event-sourced stock counts, full transaction workbench (attestations, packing proof, split payment capture, commit), procurement GRNs, route optimization, analytics | **Charcoal Architectural Console** built for dense, fast operational control |
 | **Supplier** | `/supplier`, `/supplier/orders`, `/supplier/shipments`, `/supplier/invoices`, `/supplier/payments` | Purchase order queue (`Accept` / `Dispatch`), 11-state shipment transitions, PDF/JSON/text invoice ingestion (human-confirmed OCR), invoice settlement tracking | Clean operational rail auto-linked to assigned partner shops |
 | **Delivery Agent** | `/delivery`, `/delivery/tasks/:id`, `/delivery/routes`, `/delivery/history` | Active assigned deliveries with item picking lists, consent-based GPS location updates, delivery proof photo capture, **6-digit customer OTP handover confirmation**, completed history | Mobile-first field terminal optimized for one-handed delivery updates |
+
+---
+
+## Geniffy Persistent Memory Workflow
+
+PostgreSQL remains the single source of truth for inventory, orders, and payments. **Geniffy** powers cross-session operational continuity directly inside the core **Procurement → Goods Receipt (GRN) → Next Purchase Order (PO)** loop (not as a separate manual notes widget):
+
+```mermaid
+flowchart LR
+  GRN["Session 1: Commit GRN<br/>with Discrepancy (missing / damaged)"] --> Save["Auto-Save to Geniffy<br/>kshan_supplier_&lt;shop[:8]&gt;_&lt;supplier_id&gt;"]
+  Save --> NextPO["Session 2 (Fresh Browser / Incognito)<br/>Select Same Supplier on Draft PO"]
+  NextPO --> Recall["Auto-Recall Briefing<br/>GET /shops/:id/suppliers/:id/memory-briefing"]
+  Recall --> Action["Apply Follow-Up Note to PO<br/>Inline Correct · Forget"]
+```
+
+- **Auto-Save on Discrepancy:** When `create_goods_receipt` records missing, damaged, extra, incorrect, or expired quantities, KSHAN automatically persists a structured summary to the shop-isolated supplier space and returns `geniffy_memory_status` (`saved` / `awaiting_credentials` / `unavailable`), `geniffy_source_id`, and `geniffy_space_name`.
+- **Auto-Recall on Next PO:** Selecting a supplier in `/shop/procurement` automatically calls `GET /api/v1/shops/{shop_id}/suppliers/{supplier_id}/memory-briefing`. If prior discrepancies exist, the **Geniffy Auto-Recall** banner displays `DISCREPANCY`, `recommended_action`, and an **Apply Follow-Up Note to PO** button that prefills the next PO's notes.
+- **Shop Isolation:** Memory spaces are scoped per shop and entity (`kshan_supplier_<shop_id[:8]>_<supplier_id>`), so two shops working with the same supplier never see each other's history.
+- **Human Control (Correct & Forget):** Operators can edit inaccurate entries inline (`POST /api/v1/geniffy/memory/correct`) or delete a source (`DELETE /api/v1/geniffy/memory/{source_id}?shop_id=...`).
+- **Explicit Offline Degradation:** When `GENIFFY_API_KEY` is missing or Geniffy is unreachable, the briefing returns `geniffy_available: false` with an explicit `OFFLINE` banner—never fabricating memories or blocking authoritative PostgreSQL operations.
+- **Connection Check:** Authenticated `GET /api/v1/geniffy/status` returns `{"configured": true}` without ever exposing the API key.
 
 ---
 
@@ -110,8 +133,8 @@ sequenceDiagram
   API->>DB: Compute canonical SHA-256 basket digest
   API-->>App: Broadcast WS seq #2 (APPROVED)
 
-  Customer->>API: Confirm Order (/attest party=CUSTOMER)
-  Shopkeeper->>API: Attest Bill (/attest party=SHOPKEEPER)
+  Customer->>API: Sign canonical digest (/attest party=CUSTOMER, Ed25519 key)
+  Shopkeeper->>API: Sign canonical digest (/attest party=SHOPKEEPER, distinct device)
   Customer->>API: Initiate Payment (UPI / Cash / Store Credit / Split)
   API->>DB: Record Payment (status=PENDING until confirmed)
 
@@ -163,8 +186,8 @@ Geniffy project/
 │   │   │   ├── logistics/             # Delivery orders, rider assignments, GPS telemetry, 2-opt routes, OTP handover
 │   │   │   ├── returns/               # Customer returns, physical condition inspection, restock/refund settlement
 │   │   │   ├── analytics/             # Revenue, margin, reorder queues, demand predictions
-│   │   │   └── geniffy/               # Optional cross-session workflow memory adapter
-│   │   └── tests/                     # Pytest integration suite (17 tests)
+│   │   │   └── geniffy/               # Shop-isolated persistent supplier & workflow memory adapter
+│   │   └── tests/                     # Pytest integration suite (18 tests)
 │   ├── scripts/
 │   │   ├── seed_data.py               # Idempotent multi-shop, multi-role demo data seeder
 │   │   ├── demo_all_scenarios.py      # Reproducible end-to-end API demo runner
@@ -244,6 +267,11 @@ Click any of the **Seeded Demo Accounts** buttons on `/auth/login` (or sign in m
   ```powershell
   python -m pytest -q
   ```
+- **Geniffy Memory Persistence Proof (`backend/`):**
+  ```powershell
+  python -m pytest app/tests/test_geniffy_persistence.py -v
+  ```
+  *(Verifies auto-save on GRN discrepancy, fresh-session auto-recall, shop isolation, `Correct`, `Forget`, and offline degradation via an in-memory HTTP transport; also executes a live `status()` check when `GENIFFY_API_KEY` is set.)*
 - **Frontend Unit Tests (`frontend/`):**
   ```powershell
   npx vitest run
@@ -266,7 +294,7 @@ Keep `frontend/` and `backend/` on the same `main` branch (monorepo) and deploy 
 1. **Backend + PostgreSQL (Render / Railway / Docker):**
    - Set **Root Directory** to `backend`.
    - Start Command: `python -m alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-   - Configure `APP_ENV=production`, `DATABASE_URL` (`postgresql+asyncpg://...`), `DATABASE_SYNC_URL`, strong `JWT_SECRET_KEY` & `ATTESTATION_HMAC_SECRET`, and `CORS_ORIGINS=["https://your-frontend.vercel.app"]`.
+   - Configure `APP_ENV=production`, `DATABASE_URL` (`postgresql+asyncpg://...`), `DATABASE_SYNC_URL`, strong `JWT_SECRET_KEY` & `ATTESTATION_HMAC_SECRET`, `GENIFFY_API_KEY` *(for live persistent supplier memory)*, and `CORS_ORIGINS=["https://your-frontend.vercel.app"]`.
 2. **Frontend PWA (Vercel / Netlify):**
    - Set **Root Directory** to `frontend`.
    - Build Command: `npm run build` · Output Directory: `dist`.
